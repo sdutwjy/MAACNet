@@ -93,7 +93,7 @@ test_dataset:
 
 train_loader:
   batch_size: 2
-  num_workers: 16
+  num_workers: 8
   shuffle: True
   pin_memory: True
 

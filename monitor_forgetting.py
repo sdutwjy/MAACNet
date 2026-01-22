@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "1"
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 import argparse
 import time
 import copy
@@ -98,7 +98,7 @@ def main():
         # 检查任务特定的最佳模型文件
         task_files = []
         for task_id in range(len(datasets_list)):
-            task_file = f'checkpoints/ewc/task_{task_id}_best.pth'
+            task_file = f'checkpoints/uniform/task_{task_id}_best.pth'
             if os.path.exists(task_file):
                 task_files.append(task_file)
             else:
@@ -112,7 +112,7 @@ def main():
         
         # 遍历每个任务的模型文件
         for curr_task_id in range(len(task_files)):
-            task_file = f'checkpoints/ewc/task_{curr_task_id}_best.pth'
+            task_file = f'checkpoints/uniform/task_{curr_task_id}_best.pth'
             print(f"\n=== 使用任务 {curr_task_id} ({datasets_list[curr_task_id]}) 的最佳模型评估 ===")
             
             # 加载当前任务的最佳模型
@@ -132,7 +132,7 @@ def main():
                                     curr_task_id, task_performances, args.eval_task, cfg, args)
     
     elif args.eval_mode == "final":
-        final_model_path = 'checkpoints/ewc/final_model.pth'
+        final_model_path = 'checkpoints/uniform/final_model.pth'
         if not os.path.exists(final_model_path):
             print(f"错误: 没有找到最终模型文件 {final_model_path}")
             return
@@ -148,7 +148,7 @@ def main():
     
     elif args.eval_mode == "last":
         last_task_id = len(datasets_list) - 1
-        last_task_file = f'checkpoints/ewc/task_{last_task_id}_best.pth'
+        last_task_file = f'checkpoints/uniform/task_{last_task_id}_best.pth'
         
         if not os.path.exists(last_task_file):
             print(f"错误: 没有找到最后一个任务的模型文件 {last_task_file}")
@@ -423,19 +423,76 @@ def evaluate_model_performance(model, trainer, tasks_test, datasets_list,
                     # 生成可视化结果 - 为所有样本生成，不再限制每5个样本
                     if args and args.visual:
                         try:
+                            # 调试：打印batch结构
+                            if batch_idx == 0:  # 只在第一个batch时打印详细信息
+                                print(f"\n=== 调试信息：Batch结构 ===")
+                                print(f"batch类型: {type(batch)}")
+                                print(f"batch长度: {len(batch) if isinstance(batch, (list, tuple)) else 'N/A'}")
+                                if isinstance(batch, (list, tuple)):
+                                    for i, item in enumerate(batch):
+                                        print(f"  batch[{i}] 类型: {type(item)}, ", end="")
+                                        if isinstance(item, torch.Tensor):
+                                            print(f"shape: {item.shape}")
+                                        elif isinstance(item, (list, tuple)):
+                                            print(f"长度: {len(item)}, 内容示例: {item[0] if len(item) > 0 else 'empty'}")
+                                        else:
+                                            print(f"值: {item}")
+                                print("=" * 50 + "\n")
+                            
                             # 检查batch的结构
-                            if isinstance(batch, list) and len(batch) >= 4:
-                                # 获取文件名
-                                if isinstance(batch[0], list) and len(batch[0]) > 0:
-                                    fname = batch[0][0]
-                                elif isinstance(batch[0], str):
-                                    fname = batch[0]
+                            if isinstance(batch, (list, tuple)) and len(batch) >= 2:
+                                # 获取文件名 - 根据数据集结构
+                                # batch结构: [img1, img2, points, dmaps, bmaps] 或 [img1, img2, points, name, padding]
+                                # 对于测试数据，name在索引3的位置
+                                fname = None
+                                
+                                # 方式1: 标准位置 - batch[3]（对于JHUDomainClsDataset）
+                                if len(batch) >= 4:
+                                    # 检查batch[3]是否包含文件名
+                                    if isinstance(batch[3], (list, tuple)):
+                                        # batch_size > 1时，batch[3]是列表
+                                        if len(batch[3]) > 0 and isinstance(batch[3][0], str):
+                                            fname = batch[3][0]
+                                    elif isinstance(batch[3], str):
+                                        # batch_size = 1时，batch[3]直接是字符串
+                                        fname = batch[3]
+                                
+                                # 方式2: 如果方式1失败，尝试其他位置
+                                if fname is None:
+                                    # 遍历batch寻找字符串类型的文件名
+                                    for idx in range(len(batch)):
+                                        if isinstance(batch[idx], str):
+                                            fname = batch[idx]
+                                            break
+                                        elif isinstance(batch[idx], (list, tuple)) and len(batch[idx]) > 0:
+                                            if isinstance(batch[idx][0], str):
+                                                fname = batch[idx][0]
+                                                break
+                                
+                                # 提取原始文件名（去除路径，保留或添加扩展名）
+                                if fname and isinstance(fname, str):
+                                    # fname可能是完整路径或仅是basename（不带扩展名）
+                                    # 首先提取basename
+                                    if '/' in fname or '\\' in fname:
+                                        original_filename = os.path.basename(fname.replace('\\', '/'))
+                                    else:
+                                        # 如果fname只是basename（不带扩展名），添加.jpg扩展名
+                                        if not fname.endswith(('.jpg', '.png', '.jpeg', '.JPG', '.PNG')):
+                                            original_filename = fname + '.jpg'
+                                        else:
+                                            original_filename = fname
                                 else:
                                     # 如果无法获取文件名，使用索引作为文件名
-                                    fname = f"sample_{batch_idx}.jpg"
+                                    original_filename = f"sample_{batch_idx:04d}.jpg"
+                                    if batch_idx < 5:  # 前5个样本打印警告
+                                        print(f"警告: 无法从batch中提取文件名，使用备用名称: {original_filename}")
+                                        print(f"  batch长度: {len(batch)}")
+                                        if len(batch) >= 4:
+                                            print(f"  batch[3]类型: {type(batch[3])}")
                                     
-                                # 打印文件名用于调试
-                                print(f"处理文件: {fname}")
+                                # 打印文件名用于调试（只显示前几个）
+                                if batch_idx < 5:
+                                    print(f"[文件 {batch_idx}] 提取: {fname} -> 保存为: {original_filename}")
                                 
                                 # 获取输入图像和目标
                                 img = batch[1].to(trainer.device)
@@ -602,13 +659,8 @@ def evaluate_model_performance(model, trainer, tasks_test, datasets_list,
                                 # 水平拼接所有图像
                                 result_img = np.hstack((input_with_title, target_with_title, pred_with_title, point_with_title, box_with_title))
                                 
-                                # 保存结果
-                                if isinstance(fname, str):
-                                    save_name = os.path.basename(fname)
-                                else:
-                                    save_name = f"sample_{batch_idx}.jpg"
-                                    
-                                save_path = os.path.join(task_visual_path, save_name)
+                                # 保存结果 - 使用与测试图片相同的文件名
+                                save_path = os.path.join(task_visual_path, original_filename)
                                 cv2.imwrite(save_path, result_img)
                                 print(f"已保存可视化结果: {save_path}")
                             else:
